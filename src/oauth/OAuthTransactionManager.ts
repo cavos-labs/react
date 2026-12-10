@@ -1006,7 +1006,16 @@ export class OAuthTransactionManager {
     // uses u64 — this type mismatch produces a different SNIP-12 type hash and
     // message hash, causing "Invalid session key signature" on-chain.
     const caller = relayerAccount.address;
-    const currentTimestamp = BigInt((await this.provider.getBlock('latest')).timestamp);
+    // The account asserts execute_after < block_timestamp < execute_before
+    // against the block that runs this tx, not the latest one. Katana mines on
+    // demand, so on an idle Slot the latest block can be hours old while the
+    // next block takes the wall-clock time: anchoring to it alone made
+    // registration revert with "Invalid timestamp". Use whichever is later; a
+    // later upper bound is harmless because the nonce prevents replay.
+    const latestBlockTimestamp = BigInt((await this.provider.getBlock('latest')).timestamp);
+    const wallClockTimestamp = BigInt(Math.floor(Date.now() / 1000));
+    const currentTimestamp =
+      latestBlockTimestamp > wallClockTimestamp ? latestBlockTimestamp : wallClockTimestamp;
     const executeAfter = 1n;
     const executeBefore = currentTimestamp + 3600n;
     const nonce = this.generateOutsideExecutionNonce();
