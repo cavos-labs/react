@@ -165,3 +165,50 @@ describe('OAuthTransactionManager Slot signature selection', () => {
     expect(sharedRelayer.execute).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('OAuthTransactionManager outside-execution time window', () => {
+  const WEEK = 7 * 24 * 3600;
+  const status: SessionStatus = { registered: false, active: false, expired: false, canRenew: false };
+
+  it('anchors execute_before to the wall clock when the latest Slot block is stale', async () => {
+    // Idle Katana: latest block is two hours old, the next block gets wall-clock time.
+    const now = 1_800_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    const { manager, relayer } = createManager(status);
+    manager.provider.getBlock.mockResolvedValue({ timestamp: now - 7200 });
+
+    await manager.executeViaOutsideExecution([call], relayer as any, { sessionStatus: status });
+
+    const executeBefore = manager.buildOutsideExecutionCalldata.mock.calls[0][3];
+    expect(executeBefore).toBe(BigInt(now + WEEK));
+    (Date.now as jest.Mock).mockRestore();
+  });
+
+  it('keeps the chain timestamp when it is ahead of the local clock', async () => {
+    const now = 1_800_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    const { manager, relayer } = createManager(status);
+    manager.provider.getBlock.mockResolvedValue({ timestamp: now + 600 });
+
+    await manager.executeViaOutsideExecution([call], relayer as any, { sessionStatus: status });
+
+    const executeBefore = manager.buildOutsideExecutionCalldata.mock.calls[0][3];
+    expect(executeBefore).toBe(BigInt(now + 600 + WEEK));
+    (Date.now as jest.Mock).mockRestore();
+  });
+
+  it('covers a block that lands hours after a stale latest block on a Slot clock ahead of ours', async () => {
+    // Observed on a customer Slot: latest block 581886 at 1800224114, the tx landed
+    // in 581887 at 1800237111 (+3.6 h), while the local clock was weeks behind both.
+    jest.spyOn(Date, 'now').mockReturnValue(1_796_846_000 * 1000);
+    const { manager, relayer } = createManager(status);
+    manager.provider.getBlock.mockResolvedValue({ timestamp: 1_800_224_114 });
+
+    await manager.executeViaOutsideExecution([call], relayer as any, { sessionStatus: status });
+
+    const [, , executeAfter, executeBefore] = manager.buildOutsideExecutionCalldata.mock.calls[0];
+    const landedAt = 1_800_237_111n;
+    expect(executeAfter < landedAt && landedAt < executeBefore).toBe(true);
+    (Date.now as jest.Mock).mockRestore();
+  });
+});
