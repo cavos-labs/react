@@ -172,6 +172,8 @@ export class OAuthTransactionManager {
   private logger: Logger;
   private chainTimestampCache: { value: bigint; fetchedAt: number } | null = null;
   private static readonly CHAIN_TIMESTAMP_CACHE_MS = 3_000;
+  /** Upper bound of the SNIP-9 window, past the latest block or the local clock. */
+  private static readonly OUTSIDE_EXECUTION_WINDOW_SECONDS = 7n * 24n * 3600n;
 
   constructor(
     config: OAuthWalletConfig,
@@ -1007,17 +1009,19 @@ export class OAuthTransactionManager {
     // message hash, causing "Invalid session key signature" on-chain.
     const caller = relayerAccount.address;
     // The account asserts execute_after < block_timestamp < execute_before
-    // against the block that runs this tx, not the latest one. Katana mines on
-    // demand, so on an idle Slot the latest block can be hours old while the
-    // next block takes the wall-clock time: anchoring to it alone made
-    // registration revert with "Invalid timestamp". Use whichever is later; a
-    // later upper bound is harmless because the nonce prevents replay.
+    // against the block that runs this tx, which no RPC call can tell us in
+    // advance. Katana mines on demand, so on an idle Slot the latest block can
+    // be hours old while the next block takes the node's clock; a Slot's clock
+    // can also run ahead of ours. Anchoring a one-hour window to the latest
+    // block made registration revert with "Invalid timestamp". Start from the
+    // later of the latest block and the local clock, and leave a wide margin:
+    // a later upper bound is harmless because the nonce prevents replay.
     const latestBlockTimestamp = BigInt((await this.provider.getBlock('latest')).timestamp);
     const wallClockTimestamp = BigInt(Math.floor(Date.now() / 1000));
     const currentTimestamp =
       latestBlockTimestamp > wallClockTimestamp ? latestBlockTimestamp : wallClockTimestamp;
     const executeAfter = 1n;
-    const executeBefore = currentTimestamp + 3600n;
+    const executeBefore = currentTimestamp + OAuthTransactionManager.OUTSIDE_EXECUTION_WINDOW_SECONDS;
     const nonce = this.generateOutsideExecutionNonce();
 
     // Compute the SNIP-12 rev1 message hash using our manual implementation
